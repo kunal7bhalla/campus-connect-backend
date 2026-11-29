@@ -1,12 +1,22 @@
 const express = require('express');
 const router = express.Router();
 const { authMiddleware, adminMiddleware } = require('../middleware/authMiddleware');
-const { getDeals, createDeal, updateDeal, deleteDeal } = require('../controllers/dealController');
+const {
+  getDeals,
+  getDealsAndEvents,
+  createDeal,
+  updateDeal,
+  deleteDeal,
+} = require('../controllers/dealController');
 
-// Get all deals — any logged in user
+// Get all deals & offers
 router.get('/', authMiddleware, getDeals);
 
-// Create deal — admin only
+// 🌟 Unified feed of deals + ongoing & upcoming events for the ads/promos section
+router.get('/feed', authMiddleware, getDealsAndEvents);
+router.get('/events', authMiddleware, getDealsAndEvents);
+
+// Create deal — admin or creator
 router.post('/', authMiddleware, adminMiddleware, createDeal);
 
 // Update deal — admin only

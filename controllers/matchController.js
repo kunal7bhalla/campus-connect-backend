@@ -1,35 +1,75 @@
 const User = require('../models/User');
+const mongoose = require('mongoose');
 
-// @route POST /api/match/like/:id
+const isValidObjectId = (id) => mongoose.Types.ObjectId.isValid(id);
+
+/**
+ * @desc Like another user and detect mutual match
+ * @route POST /api/match/like/:id
+ */
 const likeUser = async (req, res) => {
   try {
-    const currentUser = await User.findById(req.user._id);
-    const likedUser = await User.findById(req.params.id);
+    const targetUserId = req.params.id;
+
+    if (!isValidObjectId(targetUserId)) {
+      return res.status(400).json({ message: 'Invalid target user ID' });
+    }
+
+    if (targetUserId.toString() === req.user._id.toString()) {
+      return res.status(400).json({ message: 'You cannot like yourself!' });
+    }
+
+    const [currentUser, likedUser] = await Promise.all([
+      User.findById(req.user._id),
+      User.findById(targetUserId),
+    ]);
 
     if (!likedUser) {
       return res.status(404).json({ message: 'User not found!' });
     }
 
+    if (likedUser.isBlocked) {
+      return res.status(400).json({ message: 'This user account is suspended!' });
+    }
+
+    // Check if blocked by either user
+    const isBlocked =
+      (currentUser.blockedUsers || []).some((id) => id.toString() === targetUserId) ||
+      (likedUser.blockedUsers || []).some((id) => id.toString() === req.user._id.toString());
+
+    if (isBlocked) {
+      return res.status(403).json({ message: 'Action not allowed' });
+    }
+
     // Check if already liked
-    if (currentUser.likes.includes(likedUser._id)) {
+    const alreadyLiked = (currentUser.likes || []).some(
+      (id) => id.toString() === targetUserId
+    );
+    if (alreadyLiked) {
       return res.status(400).json({ message: 'Already liked this user!' });
     }
 
-    // Add to likes
-    currentUser.likes.push(likedUser._id);
+    currentUser.likes.push(targetUserId);
     await currentUser.save();
 
-    // Check if other user already liked current user → match!
-    if (likedUser.likes.includes(currentUser._id)) {
-      // Add to matches for both users
-      currentUser.matches.push(likedUser._id);
-      likedUser.matches.push(currentUser._id);
+    // Check for mutual match
+    const isMutual = (likedUser.likes || []).some(
+      (id) => id.toString() === req.user._id.toString()
+    );
 
-      await currentUser.save();
-      await likedUser.save();
+    if (isMutual) {
+      // Add to matches for both if not already there
+      const currentHasMatch = (currentUser.matches || []).some((id) => id.toString() === targetUserId);
+      const likedHasMatch = (likedUser.matches || []).some((id) => id.toString() === req.user._id.toString());
+
+      if (!currentHasMatch) currentUser.matches.push(targetUserId);
+      if (!likedHasMatch) likedUser.matches.push(req.user._id);
+
+      await Promise.all([currentUser.save(), likedUser.save()]);
 
       return res.status(200).json({
-        message: 'Its a match! 🎉',
+        success: true,
+        message: "It's a match! 🎉",
         matched: true,
         matchedUser: {
           id: likedUser._id,
@@ -40,60 +80,77 @@ const likeUser = async (req, res) => {
     }
 
     res.status(200).json({
+      success: true,
       message: 'User liked successfully!',
       matched: false,
     });
-
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Server error!' });
+    console.error('Error in likeUser:', error);
+    res.status(500).json({ message: 'Server error liking user' });
   }
 };
 
-// @route GET /api/match/matches
+/**
+ * @desc Get all mutual matches
+ * @route GET /api/match/matches
+ */
 const getMatches = async (req, res) => {
   try {
-    const user = await User.findById(req.user._id)
-      .populate('matches', '-password -otp -likes');
+    const user = await User.findById(req.user._id).populate(
+      'matches',
+      'fullName profile isBlocked lastActive'
+    );
 
     if (!user) {
       return res.status(404).json({ message: 'User not found!' });
     }
 
-    res.status(200).json({ matches: user.matches });
+    // Filter out blocked users
+    const validMatches = (user.matches || []).filter(
+      (match) => match && !match.isBlocked
+    );
 
+    res.status(200).json({ success: true, matches: validMatches });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Server error!' });
+    console.error('Error in getMatches:', error);
+    res.status(500).json({ message: 'Server error fetching matches' });
   }
 };
 
-// @route DELETE /api/match/unmatch/:id
+/**
+ * @desc Unmatch a user
+ * @route DELETE /api/match/unmatch/:id
+ */
 const unmatchUser = async (req, res) => {
   try {
-    const currentUser = await User.findById(req.user._id);
-    const otherUser = await User.findById(req.params.id);
+    const targetUserId = req.params.id;
+
+    if (!isValidObjectId(targetUserId)) {
+      return res.status(400).json({ message: 'Invalid user ID' });
+    }
+
+    const [currentUser, otherUser] = await Promise.all([
+      User.findById(req.user._id),
+      User.findById(targetUserId),
+    ]);
 
     if (!otherUser) {
       return res.status(404).json({ message: 'User not found!' });
     }
 
-    // Remove from matches for both users
-    currentUser.matches = currentUser.matches.filter(
-      (id) => id.toString() !== req.params.id
+    currentUser.matches = (currentUser.matches || []).filter(
+      (id) => id.toString() !== targetUserId
     );
-    otherUser.matches = otherUser.matches.filter(
+    otherUser.matches = (otherUser.matches || []).filter(
       (id) => id.toString() !== req.user._id.toString()
     );
 
-    await currentUser.save();
-    await otherUser.save();
+    await Promise.all([currentUser.save(), otherUser.save()]);
 
-    res.status(200).json({ message: 'Unmatched successfully!' });
-
+    res.status(200).json({ success: true, message: 'Unmatched successfully!' });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Server error!' });
+    console.error('Error in unmatchUser:', error);
+    res.status(500).json({ message: 'Server error unmatching user' });
   }
 };
 
